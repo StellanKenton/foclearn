@@ -8,6 +8,7 @@
    电压矢量不超过上限；失败时积分器和输出都不变。单轴的 focPiStep 要先通过前 3 项。
 5. 前馈（步骤 ⑤）：不写出公式，用电机模型检查。给电机加上“R × i + 前馈”，前馈正确时
    正好抵消转速的影响，电流应该一点都不变。
+6. 角度提前（步骤 ⑤）：让一个匀速转子走一小段时间，输出要和它到达的位置重合，并且在 [0, 2π) 里。
 
 运行：.venv/bin/python sim/test_pi_sil.py
 """
@@ -240,8 +241,36 @@ def feed_forward() -> bool:
     return all(good) and null_ok
 
 
+def lead_angle() -> bool:
+    """输出角度和转子真正到达的位置比，按转一圈算差值；另查范围、零速和空指针。"""
+    rng = random.Random(SEED + 3)
+    turn = 2.0 * math.pi
+    edges = [(0.0, -1e-4, 50e-6), (0.0, -628.0, 50e-6), (6.28, 628.0, 50e-6), (0.0, 0.0, 50e-6)]
+    cases = edges + [(rng.uniform(0.0, 6.283), rng.uniform(-6000.0, 6000.0), rng.uniform(0.0, 1e-3))
+                     for _ in range(N_RANDOM)]
+    worst, in_range = 0.0, True
+    for case in cases:
+        theta, omega, lead = (_f32(x) for x in case)
+        ret, out = cfoc.lead_angle_raw(theta, omega, lead)
+        if ret != 1:
+            print(f"[6] 角度提前：返回 {ret}，应为 1（函数体还没写？）  FAIL")
+            return False
+        rotor = complex(math.cos(theta), math.sin(theta))
+        for _ in range(10):
+            rotor *= complex(math.cos(omega * lead / 10), math.sin(omega * lead / 10))
+        miss = complex(math.cos(out), math.sin(out)) * rotor.conjugate()
+        error = abs(math.atan2(miss.imag, miss.real))
+        worst = error if math.isnan(error) else max(worst, error)
+        in_range = in_range and 0.0 <= out < _f32(turn)
+    null_ok = cfoc.lead_angle_null_return() == -1
+    print(f"[6] 角度提前，{len(cases)} 组（正反转都有）：最多差 {math.degrees(worst):.1e}°  {_flag(worst < 5e-6)}，"
+          f"都在 [0, 2π) 里  {_flag(in_range)}，空指针  {_flag(null_ok)}")
+    return worst < 5e-6 and in_range and null_ok
+
+
 def main() -> int:
-    ok = all([random_beats(), rules(), closed_loop(), dq_random(), dq_rules(), feed_forward()])
+    ok = all([random_beats(), rules(), closed_loop(), dq_random(), dq_rules(), feed_forward(),
+              lead_angle()])
     print("PI SIL 通过" if ok else "PI SIL 没通过")
     return 0 if ok else 1
 

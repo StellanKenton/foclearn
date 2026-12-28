@@ -78,9 +78,11 @@ _DQ_P = ctypes.POINTER(_Dq)
 _lib.focPiDqReset.argtypes = [ctypes.POINTER(_PiDq)]
 _lib.focPiDqStep.argtypes = [ctypes.POINTER(_PiDq), _DQ_P, _DQ_P, _DQ_P, _F, _DQ_P]
 _lib.focPiDqFeedForward.argtypes = [_F, _DQ_P, _F, _F, _DQ_P]
+_lib.focMathLeadAngle.argtypes = [_F, _F, _F, ctypes.POINTER(_F)]
 for _fn in (_lib.focMathClarke, _lib.focMathClarke3, _lib.focMathInvClarke, _lib.focMathPark,
             _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep,
-            _lib.focPiDqReset, _lib.focPiDqStep, _lib.focPiDqFeedForward):
+            _lib.focPiDqReset, _lib.focPiDqStep, _lib.focPiDqFeedForward,
+            _lib.focMathLeadAngle):
     _fn.restype = ctypes.c_int8
 
 
@@ -217,3 +219,15 @@ def feed_forward_null_returns() -> Tuple[Tuple[int, int], bool]:
     rets = (_lib.focPiDqFeedForward(1.0, None, 1.0, 1.0, ctypes.byref(out)),
             _lib.focPiDqFeedForward(1.0, _Dq(0.0, 0.0), 1.0, 1.0, None))
     return rets, out.d != out.d and out.q != out.q
+
+
+def lead_angle_raw(theta: float, omega_e: float, lead_time: float) -> Tuple[int, float]:
+    """focMathLeadAngle：返回 (状态码, 提前后的角度)。失败时输出应保持 nan 不变。"""
+    out = _F(float("nan"))
+    ret = _lib.focMathLeadAngle(theta, omega_e, lead_time, ctypes.byref(out))
+    return ret, out.value
+
+
+def lead_angle_null_return() -> int:
+    """out 为空时的返回值。"""
+    return _lib.focMathLeadAngle(1.0, 1.0, 1.0, None)
