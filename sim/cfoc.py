@@ -28,7 +28,6 @@ FOCMATH_OK = 1
 FOCPI_OK = 1
 FOCPI_ERR_NULL = -1
 FOCPI_ERR_PARAM = -2
-FOCPI_ERR_NOT_READY = -3
 
 
 class _AlphaBeta(ctypes.Structure):
@@ -78,9 +77,10 @@ _lib.focPiStep.argtypes = [ctypes.POINTER(_Pi), _F, _F, _F, _F, ctypes.POINTER(_
 _DQ_P = ctypes.POINTER(_Dq)
 _lib.focPiDqReset.argtypes = [ctypes.POINTER(_PiDq)]
 _lib.focPiDqStep.argtypes = [ctypes.POINTER(_PiDq), _DQ_P, _DQ_P, _DQ_P, _F, _DQ_P]
+_lib.focPiDqFeedForward.argtypes = [_F, _DQ_P, _F, _F, _DQ_P]
 for _fn in (_lib.focMathClarke, _lib.focMathClarke3, _lib.focMathInvClarke, _lib.focMathPark,
             _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep,
-            _lib.focPiDqReset, _lib.focPiDqStep):
+            _lib.focPiDqReset, _lib.focPiDqStep, _lib.focPiDqFeedForward):
     _fn.restype = ctypes.c_int8
 
 
@@ -201,3 +201,19 @@ def pi_dq_null_returns() -> Tuple[int, ...]:
         args[index] = None
         rets.append(_lib.focPiDqStep(*args))
     return tuple(rets)
+
+
+def feed_forward_raw(omega_e: float, current: Tuple[float, float], ls: float,
+                     flux: float) -> Tuple[int, Tuple[float, float]]:
+    """focPiDqFeedForward：返回 (状态码, (ud, uq))。失败时输出应保持 nan 不变。"""
+    out = _Dq(float("nan"), float("nan"))
+    ret = _lib.focPiDqFeedForward(omega_e, _Dq(*current), ls, flux, ctypes.byref(out))
+    return ret, (out.d, out.q)
+
+
+def feed_forward_null_returns() -> Tuple[Tuple[int, int], bool]:
+    """current、out 依次为空时的返回值，以及 current 为空时输出是否没变。"""
+    out = _Dq(float("nan"), float("nan"))
+    rets = (_lib.focPiDqFeedForward(1.0, None, 1.0, 1.0, ctypes.byref(out)),
+            _lib.focPiDqFeedForward(1.0, _Dq(0.0, 0.0), 1.0, 1.0, None))
+    return rets, out.d != out.d and out.q != out.q

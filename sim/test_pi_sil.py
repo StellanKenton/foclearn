@@ -6,6 +6,8 @@
 3. 闭环：同一个电机模型，两个版本各跑一遍，电流曲线最大相差 < 0.01 mA。
 4. d、q 双轴（步骤 ③）：focPiDqStep 没有 Python 版，只检查规则：d 轴优先，q 轴用剩下的，
    电压矢量不超过上限；失败时积分器和输出都不变。单轴的 focPiStep 要先通过前 3 项。
+5. 前馈（步骤 ⑤）：不写出公式，用电机模型检查。给电机加上“R × i + 前馈”，前馈正确时
+   正好抵消转速的影响，电流应该一点都不变。
 
 运行：.venv/bin/python sim/test_pi_sil.py
 """
@@ -27,6 +29,7 @@ N_RANDOM = 10000
 SEED = 20261228
 FC = 1000.0             # 带宽 (Hz)
 TOL_BEAT = 1e-5         # 单拍允许误差 (V)
+PSI_F = 0.0035          # 磁链 (Wb)
 EDGE = 1e-5             # 离限幅边界这么近时跳过 (V)：float 舍入可能让两边判断不同
 TOL_CURRENT = 1e-5      # 闭环电流允许误差 (A)
 
@@ -211,8 +214,34 @@ def dq_rules() -> bool:
     return ok
 
 
+def feed_forward() -> bool:
+    """前馈正确时，电流的变化率为 0；残差 L × di/dt 就是前馈错了多少伏。"""
+    rng = random.Random(SEED + 2)
+    worst = [0.0, 0.0]
+    for _ in range(N_RANDOM):
+        omega, i_d, i_q = (_f32(rng.uniform(-a, a)) for a in (700.0, 0.5, 0.5))
+        ret, (ud, uq) = cfoc.feed_forward_raw(omega, (i_d, i_q), LS, PSI_F)
+        if ret != cfoc.FOCPI_OK:
+            print(f"[5] 前馈：返回 {ret}，应为 {cfoc.FOCPI_OK}  FAIL")
+            return False
+        motor = Pmsm(7, RS, LS, LS, PSI_F, 1.0)
+        motor.reset(i_d, i_q, omega / 7)
+        new_d, new_q = motor.step(RS * i_d + ud, RS * i_q + uq, DT)[:2]
+        for k, change in enumerate((new_d - i_d, new_q - i_q)):
+            error = abs(change / DT * LS)
+            worst[k] = error if math.isnan(error) else max(worst[k], error)
+    good = [value < TOL_BEAT for value in worst]
+    print(f"[5] 前馈，{N_RANDOM} 组随机转速和电流（正反转都有），没抵消掉的电压："
+          f"d 轴 {worst[0]:.1e} V  {_flag(good[0])}，q 轴 {worst[1]:.1e} V  {_flag(good[1])}")
+
+    nulls, kept = cfoc.feed_forward_null_returns()
+    null_ok = all(ret == cfoc.FOCPI_ERR_NULL for ret in nulls) and kept
+    print(f"    空指针：返回 {nulls}，输出不变  {_flag(null_ok)}")
+    return all(good) and null_ok
+
+
 def main() -> int:
-    ok = all([random_beats(), rules(), closed_loop(), dq_random(), dq_rules()])
+    ok = all([random_beats(), rules(), closed_loop(), dq_random(), dq_rules(), feed_forward()])
     print("PI SIL 通过" if ok else "PI SIL 没通过")
     return 0 if ok else 1
 
