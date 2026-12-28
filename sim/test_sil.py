@@ -1,6 +1,6 @@
 """S0 任务 ⑥：SIL，C 版 focmath（libfoc.so）与 Python 版逐点对比。
 
-1. 10000 组随机输入，五个函数 C 版与 Python 版各算一遍，统计最大误差（要求 < 1e-5）。
+1. 10000 组随机输入，六个函数 C 版与 Python 版各算一遍，统计最大误差（要求 < 1e-5）。
 2. 把 ④ 链路里的 inv_park、svpwm 换成 C 版，重跑 uq = 1 V 阶跃，
    转速曲线与 Python 版链路相比最大相差 < 0.1%（相对稳态转速）。
 
@@ -43,7 +43,7 @@ def _max_err(a, b) -> float:
 
 def random_compare() -> bool:
     rng = random.Random(SEED)
-    worst = {name: 0.0 for name in ("clarke", "inv_clarke", "park", "inv_park", "svpwm")}
+    worst = {name: 0.0 for name in ("clarke", "clarke3", "inv_clarke", "park", "inv_park", "svpwm")}
 
     for _ in range(N_RANDOM):
         theta = rng.uniform(0.0, 2.0 * math.pi)
@@ -55,6 +55,9 @@ def random_compare() -> bool:
         theta, x, y, vdc = (_f32(v) for v in (theta, x, y, vdc))
 
         worst["clarke"] = max(worst["clarke"], _max_err(cfoc.clarke(x, y), pyfoc.clarke(x, y)))
+        # vdc 在这里只当作第三相的随机数，三相之和不为 0
+        worst["clarke3"] = max(worst["clarke3"],
+                               _max_err(cfoc.clarke3(x, y, vdc), pyfoc.clarke3(x, y, vdc)))
         worst["inv_clarke"] = max(worst["inv_clarke"],
                                   _max_err(cfoc.inv_clarke(x, y), pyfoc.inv_clarke(x, y)))
         worst["park"] = max(worst["park"],

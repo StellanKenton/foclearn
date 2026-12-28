@@ -14,6 +14,12 @@ def clarke(ia: float, ib: float) -> Tuple[float, float]:
     i_beta = (ia + 2.0 * ib) * _INV_SQRT3
     return i_alpha, i_beta
 
+def clarke3(ia: float, ib: float, ic: float) -> Tuple[float, float]:
+    # 等幅值 Clarke 变换（三相式）。三相共有的零点偏移会抵消。
+    # i_alpha = (2 * ia - ib - ic) / 3
+    # i_beta  = (ib - ic) / sqrt(3)
+    return (2.0 * ia - ib - ic) / 3.0, (ib - ic) * _INV_SQRT3
+
 def inv_clarke(u_alpha: float, u_beta: float) -> Tuple[float, float, float]:
     # 等幅值逆 Clarke 变换。
     # ua = u_alpha

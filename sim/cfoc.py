@@ -63,13 +63,14 @@ def build(force: bool = False) -> str:
 _F = ctypes.c_float
 _lib = ctypes.CDLL(build())
 _lib.focMathClarke.argtypes = [_F, _F, ctypes.POINTER(_AlphaBeta)]
+_lib.focMathClarke3.argtypes = [_F, _F, _F, ctypes.POINTER(_AlphaBeta)]
 _lib.focMathInvClarke.argtypes = [_F, _F, ctypes.POINTER(_Abc)]
 _lib.focMathPark.argtypes = [_F, _F, _F, ctypes.POINTER(_Dq)]
 _lib.focMathInvPark.argtypes = [_F, _F, _F, ctypes.POINTER(_AlphaBeta)]
 _lib.focMathSvpwm.argtypes = [_F, _F, _F, ctypes.POINTER(_Abc)]
 _lib.focPiReset.argtypes = [ctypes.POINTER(_Pi)]
 _lib.focPiStep.argtypes = [ctypes.POINTER(_Pi), _F, _F, _F, _F, ctypes.POINTER(_F)]
-for _fn in (_lib.focMathClarke, _lib.focMathInvClarke, _lib.focMathPark,
+for _fn in (_lib.focMathClarke, _lib.focMathClarke3, _lib.focMathInvClarke, _lib.focMathPark,
             _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep):
     _fn.restype = ctypes.c_int8
 
@@ -82,6 +83,12 @@ def _check(ret: int, name: str) -> None:
 def clarke(ia: float, ib: float) -> Tuple[float, float]:
     out = _AlphaBeta()
     _check(_lib.focMathClarke(ia, ib, ctypes.byref(out)), "focMathClarke")
+    return out.alpha, out.beta
+
+
+def clarke3(ia: float, ib: float, ic: float) -> Tuple[float, float]:
+    out = _AlphaBeta()
+    _check(_lib.focMathClarke3(ia, ib, ic, ctypes.byref(out)), "focMathClarke3")
     return out.alpha, out.beta
 
 
