@@ -1,11 +1,12 @@
-"""SIL：用 ctypes 调用 MotorSlim App 里的 focmath.c，接口与 focmath.py 一致。
+"""SIL：用 ctypes 调用 MotorSlim App 里的 focmath.c 和 focpi.c，接口与 Python 版一致。
 
-focmath.c 原样用 PC 上的 gcc 编成 sim/libfoc.so（不复制、不修改）；源文件比 .so
+两个源文件原样用 PC 上的 gcc 编成 sim/libfoc.so（不复制、不修改）；源文件比 .so
 新时自动重新编译。也可以手动编译：
 
     gcc -O2 -shared -fPIC -Wall -Wextra -Wdouble-promotion \\
         -I ../MotorSlim/App/User/app/motorlib \\
-        ../MotorSlim/App/User/app/motorlib/focmath.c -o sim/libfoc.so -lm
+        ../MotorSlim/App/User/app/motorlib/focmath.c \\
+        ../MotorSlim/App/User/app/motorlib/focpi.c -o sim/libfoc.so -lm
 """
 
 from __future__ import annotations
@@ -19,11 +20,14 @@ _SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 FOC_SRC_DIR = os.path.normpath(
     os.path.join(_SIM_DIR, "..", "..", "MotorSlim", "App", "User", "app", "motorlib")
 )
-FOC_SRC = os.path.join(FOC_SRC_DIR, "focmath.c")
-FOC_HDR = os.path.join(FOC_SRC_DIR, "focmath.h")
+FOC_SRCS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.c", "focpi.c")]
+FOC_HDRS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.h", "focpi.h")]
 LIB_PATH = os.path.join(_SIM_DIR, "libfoc.so")
 
 FOCMATH_OK = 1
+FOCPI_OK = 1
+FOCPI_ERR_NULL = -1
+FOCPI_ERR_PARAM = -2
 
 
 class _AlphaBeta(ctypes.Structure):
@@ -38,15 +42,19 @@ class _Abc(ctypes.Structure):
     _fields_ = [("a", ctypes.c_float), ("b", ctypes.c_float), ("c", ctypes.c_float)]
 
 
+class _Pi(ctypes.Structure):
+    _fields_ = [("kp", ctypes.c_float), ("kiTs", ctypes.c_float), ("integral", ctypes.c_float)]
+
+
 def build(force: bool = False) -> str:
-    """把 focmath.c 编成 libfoc.so，已是最新时跳过。返回 .so 路径。"""
-    src_mtime = max(os.path.getmtime(FOC_SRC), os.path.getmtime(FOC_HDR))
+    """把 focmath.c 和 focpi.c 编成 libfoc.so，已是最新时跳过。返回 .so 路径。"""
+    src_mtime = max(os.path.getmtime(path) for path in FOC_SRCS + FOC_HDRS)
     if not force and os.path.exists(LIB_PATH) and os.path.getmtime(LIB_PATH) >= src_mtime:
         return LIB_PATH
     cmd = [
         "gcc", "-O2", "-shared", "-fPIC",
         "-Wall", "-Wextra", "-Wdouble-promotion", "-Werror",
-        "-I", FOC_SRC_DIR, FOC_SRC, "-o", LIB_PATH, "-lm",
+        "-I", FOC_SRC_DIR, *FOC_SRCS, "-o", LIB_PATH, "-lm",
     ]
     subprocess.run(cmd, check=True)
     return LIB_PATH
@@ -59,8 +67,10 @@ _lib.focMathInvClarke.argtypes = [_F, _F, ctypes.POINTER(_Abc)]
 _lib.focMathPark.argtypes = [_F, _F, _F, ctypes.POINTER(_Dq)]
 _lib.focMathInvPark.argtypes = [_F, _F, _F, ctypes.POINTER(_AlphaBeta)]
 _lib.focMathSvpwm.argtypes = [_F, _F, _F, ctypes.POINTER(_Abc)]
+_lib.focPiReset.argtypes = [ctypes.POINTER(_Pi)]
+_lib.focPiStep.argtypes = [ctypes.POINTER(_Pi), _F, _F, _F, _F, ctypes.POINTER(_F)]
 for _fn in (_lib.focMathClarke, _lib.focMathInvClarke, _lib.focMathPark,
-            _lib.focMathInvPark, _lib.focMathSvpwm):
+            _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep):
     _fn.restype = ctypes.c_int8
 
 
@@ -97,3 +107,43 @@ def svpwm(u_alpha: float, u_beta: float, vdc: float) -> Tuple[float, float, floa
     out = _Abc()
     _check(_lib.focMathSvpwm(u_alpha, u_beta, vdc, ctypes.byref(out)), "focMathSvpwm")
     return out.a, out.b, out.c
+
+
+class CurrentPi:
+    """focpi.c 的单轴 PI，接口与 current_pi.CurrentPi 一致。C 版的抗饱和不能关。"""
+
+    def __init__(self, kp: float, ki_ts: float) -> None:
+        self.pi = _Pi(kp, ki_ts, 0.0)
+
+    @property
+    def integral(self) -> float:
+        return self.pi.integral
+
+    @integral.setter
+    def integral(self, value: float) -> None:
+        self.pi.integral = value
+
+    def reset(self) -> None:
+        _check(_lib.focPiReset(ctypes.byref(self.pi)), "focPiReset")
+
+    def step_raw(self, ref: float, meas: float, u_max: float,
+                 feed_forward: float = 0.0) -> Tuple[int, float]:
+        """返回 (状态码, 输出)。失败时输出应保持 nan 不变。"""
+        out = _F(float("nan"))
+        ret = _lib.focPiStep(ctypes.byref(self.pi), ref, meas, feed_forward, u_max,
+                             ctypes.byref(out))
+        return ret, out.value
+
+    def step(self, ref: float, meas: float, u_max: float, feed_forward: float = 0.0) -> float:
+        ret, out = self.step_raw(ref, meas, u_max, feed_forward)
+        _check(ret, "focPiStep")
+        return out
+
+
+def pi_null_returns() -> Tuple[int, int, int]:
+    """空指针时的返回值：focPiReset(NULL)、focPiStep(NULL, ...)、out = NULL。"""
+    out = _F(0.0)
+    pi = _Pi(1.0, 1.0, 0.0)
+    return (_lib.focPiReset(None),
+            _lib.focPiStep(None, 0.0, 0.0, 0.0, 1.0, ctypes.byref(out)),
+            _lib.focPiStep(ctypes.byref(pi), 0.0, 0.0, 0.0, 1.0, None))

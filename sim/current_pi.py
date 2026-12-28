@@ -21,19 +21,20 @@ class CurrentPi:
     def reset(self) -> None:
         self.integral = 0.0
 
-    def step(self, ref: float, meas: float, u_max: float) -> float:
+    def step(self, ref: float, meas: float, u_max: float, feed_forward: float = 0.0) -> float:
         """算一拍。
 
         参数:
-            ref:   电流给定值 (A)
-            meas:  电流测量值 (A)
-            u_max: 电压上限 (V)，大于 0，每拍可以不同
+            ref:          电流给定值 (A)
+            meas:         电流测量值 (A)
+            u_max:        电压上限 (V)，大于等于 0，每拍可以不同
+            feed_forward: 前馈电压 (V)，加在限幅之前，默认 0.0
 
         返回:
             输出电压 (V)，必须在 -u_max 到 +u_max 之间
         """
         error = ref - meas
-        voltage = self.kp * error + self.integral
+        voltage = self.kp * error + self.integral + feed_forward
         output = max(-u_max, min(voltage, u_max))
 
         delta = self.ki_ts * error
