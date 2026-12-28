@@ -1,9 +1,11 @@
-"""S4 步骤 ①：SIL，C 版电流 PI（focpi.c）与 Python 版（current_pi.py）对比。
+"""S4 步骤 ①、③：SIL，C 版电流 PI（focpi.c）与 Python 版（current_pi.py）对比。
 
 1. 随机单拍：10000 组随机的积分器、给定、测量、前馈、上限，比较输出和新的积分器。
 2. 规则：不和 Python 比，直接检查限幅、抗饱和、上限为 0、参数错误时的行为。
    两个版本犯同样的错时，第 1 项发现不了。
 3. 闭环：同一个电机模型，两个版本各跑一遍，电流曲线最大相差 < 0.01 mA。
+4. d、q 双轴（步骤 ③）：focPiDqStep 没有 Python 版，只检查规则：d 轴优先，q 轴用剩下的，
+   电压矢量不超过上限；失败时积分器和输出都不变。单轴的 focPiStep 要先通过前 3 项。
 
 运行：.venv/bin/python sim/test_pi_sil.py
 """
@@ -145,8 +147,72 @@ def closed_loop() -> bool:
     return ok
 
 
+def dq_random() -> bool:
+    """随机单拍，用单轴 focPiStep 做参照。float 只有约 7 位有效数字，长度允许误差 TOL_BEAT。"""
+    rng = random.Random(SEED + 1)
+    kp, ki_ts = gains(FC)
+    pair, axis = cfoc.CurrentPiDq(kp, ki_ts), cfoc.CurrentPi(kp, ki_ts)
+    count = {"d 用满": 0, "q 被限": 0, "都没限": 0}
+    bad = {"返回值": 0, "长度超限": 0, "d 轴": 0, "q 轴": 0, "q 没用满剩余": 0, "积分器": 0}
+
+    for _ in range(N_RANDOM):
+        ints, ref, meas, ff = ([_f32(rng.uniform(-a, a)) for _ in range(2)]
+                               for a in (3.0, 0.5, 0.5, 2.0))
+        u_max = _f32(rng.uniform(0.0, 6.9))
+        want, want_int = [], []
+        for k, top in ((0, u_max), (1, 1e6)):       # q 轴先按不限幅算
+            axis.integral = ints[k]
+            want.append(axis.step(ref[k], meas[k], top, ff[k]))
+            want_int.append(axis.integral)
+        length = math.hypot(*want)
+        if abs(length - u_max) < EDGE and abs(want[0]) < u_max:
+            continue
+        pair.integral = tuple(ints)
+        ret, (ud, uq) = pair.step_raw(tuple(ref), tuple(meas), u_max, tuple(ff))
+        if ret != cfoc.FOCPI_OK or math.isnan(ud) or math.isnan(uq):
+            bad["返回值"] += 1
+            continue
+        got_int = pair.integral
+        bad["长度超限"] += math.hypot(ud, uq) > u_max + TOL_BEAT
+        bad["d 轴"] += abs(ud - want[0]) > TOL_BEAT or abs(got_int[0] - want_int[0]) > TOL_BEAT
+        if length < u_max:
+            count["都没限"] += 1
+            bad["q 轴"] += abs(uq - want[1]) > TOL_BEAT
+            bad["积分器"] += abs(got_int[1] - want_int[1]) > TOL_BEAT
+            continue
+        count["d 用满" if abs(want[0]) >= u_max else "q 被限"] += 1
+        bad["q 没用满剩余"] += abs(ud * ud + uq * uq - u_max * u_max) > TOL_BEAT * 10 or uq * want[1] < 0
+        outward = (ref[1] - meas[1]) * want[1] > 0      # 误差让电压更超限时不许积分
+        expect = ints[1] if outward else want_int[1]
+        bad["积分器"] += abs(got_int[1] - expect) > TOL_BEAT
+
+    ok = not any(bad.values()) and min(count.values()) > 100
+    print(f"[4] d、q 双轴随机单拍（{'，'.join(f'{k} {v} 组' for k, v in count.items())}）：")
+    print(f"    不合格：{'，'.join(f'{k} {v}' for k, v in bad.items())}  {_flag(ok)}")
+    return ok
+
+
+def dq_rules() -> bool:
+    kp, ki_ts = gains(FC)
+    ok = True
+    for name, u_max in (("上限 −1 V", -1.0), ("上限 nan", math.nan)):
+        pair = cfoc.CurrentPiDq(kp, ki_ts)
+        pair.integral = (0.5, -0.5)
+        ret, out = pair.step_raw((0.1, 0.1), (0.0, 0.0), u_max)
+        good = (ret == cfoc.FOCPI_ERR_PARAM and pair.integral == (0.5, -0.5)
+                and all(math.isnan(v) for v in out))
+        ok = ok and good
+        print(f"    {name}：返回 {ret}，两个积分器和输出不变  {_flag(good)}")
+
+    nulls = cfoc.pi_dq_null_returns()
+    good = all(ret == cfoc.FOCPI_ERR_NULL for ret in nulls)
+    ok = ok and good
+    print(f"    空指针：返回 {nulls}  {_flag(good)}")
+    return ok
+
+
 def main() -> int:
-    ok = all([random_beats(), rules(), closed_loop()])
+    ok = all([random_beats(), rules(), closed_loop(), dq_random(), dq_rules()])
     print("PI SIL 通过" if ok else "PI SIL 没通过")
     return 0 if ok else 1
 

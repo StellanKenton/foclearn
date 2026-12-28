@@ -28,6 +28,7 @@ FOCMATH_OK = 1
 FOCPI_OK = 1
 FOCPI_ERR_NULL = -1
 FOCPI_ERR_PARAM = -2
+FOCPI_ERR_NOT_READY = -3
 
 
 class _AlphaBeta(ctypes.Structure):
@@ -44,6 +45,10 @@ class _Abc(ctypes.Structure):
 
 class _Pi(ctypes.Structure):
     _fields_ = [("kp", ctypes.c_float), ("kiTs", ctypes.c_float), ("integral", ctypes.c_float)]
+
+
+class _PiDq(ctypes.Structure):
+    _fields_ = [("d", _Pi), ("q", _Pi)]
 
 
 def build(force: bool = False) -> str:
@@ -70,8 +75,12 @@ _lib.focMathInvPark.argtypes = [_F, _F, _F, ctypes.POINTER(_AlphaBeta)]
 _lib.focMathSvpwm.argtypes = [_F, _F, _F, ctypes.POINTER(_Abc)]
 _lib.focPiReset.argtypes = [ctypes.POINTER(_Pi)]
 _lib.focPiStep.argtypes = [ctypes.POINTER(_Pi), _F, _F, _F, _F, ctypes.POINTER(_F)]
+_DQ_P = ctypes.POINTER(_Dq)
+_lib.focPiDqReset.argtypes = [ctypes.POINTER(_PiDq)]
+_lib.focPiDqStep.argtypes = [ctypes.POINTER(_PiDq), _DQ_P, _DQ_P, _DQ_P, _F, _DQ_P]
 for _fn in (_lib.focMathClarke, _lib.focMathClarke3, _lib.focMathInvClarke, _lib.focMathPark,
-            _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep):
+            _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep,
+            _lib.focPiDqReset, _lib.focPiDqStep):
     _fn.restype = ctypes.c_int8
 
 
@@ -154,3 +163,41 @@ def pi_null_returns() -> Tuple[int, int, int]:
     return (_lib.focPiReset(None),
             _lib.focPiStep(None, 0.0, 0.0, 0.0, 1.0, ctypes.byref(out)),
             _lib.focPiStep(ctypes.byref(pi), 0.0, 0.0, 0.0, 1.0, None))
+
+
+class CurrentPiDq:
+    """focpi.c 的 d、q 双轴 PI，两轴共用一个电压矢量上限。"""
+
+    def __init__(self, kp: float, ki_ts: float) -> None:
+        self.pi = _PiDq(_Pi(kp, ki_ts, 0.0), _Pi(kp, ki_ts, 0.0))
+
+    @property
+    def integral(self) -> Tuple[float, float]:
+        return self.pi.d.integral, self.pi.q.integral
+
+    @integral.setter
+    def integral(self, value: Tuple[float, float]) -> None:
+        self.pi.d.integral, self.pi.q.integral = value
+
+    def reset(self) -> None:
+        _check(_lib.focPiDqReset(ctypes.byref(self.pi)), "focPiDqReset")
+
+    def step_raw(self, ref: Tuple[float, float], meas: Tuple[float, float], u_max: float,
+                 feed_forward: Tuple[float, float] = (0.0, 0.0)
+                 ) -> Tuple[int, Tuple[float, float]]:
+        """返回 (状态码, (ud, uq))。失败时输出应保持 nan 不变。"""
+        out = _Dq(float("nan"), float("nan"))
+        ret = _lib.focPiDqStep(ctypes.byref(self.pi), _Dq(*ref), _Dq(*meas), _Dq(*feed_forward),
+                               u_max, ctypes.byref(out))
+        return ret, (out.d, out.q)
+
+
+def pi_dq_null_returns() -> Tuple[int, ...]:
+    """focPiDqReset(NULL)，以及 focPiDqStep 五个指针依次为空时的返回值。"""
+    rets = [_lib.focPiDqReset(None)]
+    for index in (0, 1, 2, 3, 5):
+        args = [ctypes.byref(_PiDq()), ctypes.byref(_Dq()), ctypes.byref(_Dq()),
+                ctypes.byref(_Dq()), 1.0, ctypes.byref(_Dq())]
+        args[index] = None
+        rets.append(_lib.focPiDqStep(*args))
+    return tuple(rets)
