@@ -77,10 +77,10 @@ class Trace:
         return (self.t >= start) & (self.t < end)
 
 
-def read_angle(theta: float, rng: np.random.Generator) -> int:
+def read_angle(theta: float, rng: np.random.Generator, noise: float = SENSOR_NOISE) -> int:
     """真实的机械角 (rad) -> AS5600 的读数。"""
     error = sum(c * math.cos(n * theta) + s * math.sin(n * theta) for n, c, s in SENSOR)
-    counts = theta / (2.0 * math.pi) * COUNTS_PER_REV + error + rng.normal(0.0, SENSOR_NOISE)
+    counts = theta / (2.0 * math.pi) * COUNTS_PER_REV + error + rng.normal(0.0, noise)
     return int(math.floor(counts + 0.5)) % COUNTS_PER_REV
 
 

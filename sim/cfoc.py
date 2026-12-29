@@ -1,13 +1,15 @@
-"""SIL：用 ctypes 调用 MotorSlim App 里的 focmath.c、focpi.c 和 focspeed.c，接口与 Python 版一致。
+"""SIL：用 ctypes 调用 MotorSlim App 里的 focmath.c、focpi.c、focspeed.c 和 focpos.c，
+接口与 Python 版一致。
 
-三个源文件原样用 PC 上的 gcc 编成 sim/libfoc.so（不复制、不修改）；源文件比 .so
+四个源文件原样用 PC 上的 gcc 编成 sim/libfoc.so（不复制、不修改）；源文件比 .so
 新时自动重新编译。也可以手动编译：
 
     gcc -O2 -shared -fPIC -Wall -Wextra -Wdouble-promotion \\
         -I ../MotorSlim/App/User/app/motorlib \\
         ../MotorSlim/App/User/app/motorlib/focmath.c \\
         ../MotorSlim/App/User/app/motorlib/focpi.c \\
-        ../MotorSlim/App/User/app/motorlib/focspeed.c -o sim/libfoc.so -lm
+        ../MotorSlim/App/User/app/motorlib/focspeed.c \\
+        ../MotorSlim/App/User/app/motorlib/focpos.c -o sim/libfoc.so -lm
 """
 
 from __future__ import annotations
@@ -22,8 +24,8 @@ _SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 FOC_SRC_DIR = os.path.normpath(
     os.path.join(_SIM_DIR, "..", "..", "MotorSlim", "App", "User", "app", "motorlib")
 )
-FOC_SRCS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.c", "focpi.c", "focspeed.c")]
-FOC_HDRS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.h", "focpi.h", "focspeed.h")]
+FOC_SRCS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.c", "focpi.c", "focspeed.c", "focpos.c")]
+FOC_HDRS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.h", "focpi.h", "focspeed.h", "focpos.h")]
 LIB_PATH = os.path.join(_SIM_DIR, "libfoc.so")
 
 FOCMATH_OK = 1
@@ -33,6 +35,9 @@ FOCPI_ERR_PARAM = -2
 FOCSPEED_OK = 1
 FOCSPEED_ERR_NULL = -1
 FOCSPEED_ERR_PARAM = -2
+FOCPOS_OK = 1
+FOCPOS_ERR_NULL = -1
+FOCPOS_ERR_PARAM = -2
 
 
 class _AlphaBeta(ctypes.Structure):
@@ -61,6 +66,15 @@ class _Ramp(ctypes.Structure):
 
 class _Speed(ctypes.Structure):
     _fields_ = [("ramp", _Ramp), ("pi", _Pi), ("accelGain", ctypes.c_float), ("iqMax", ctypes.c_float)]
+
+
+class _Planner(ctypes.Structure):
+    _fields_ = [("position", ctypes.c_float), ("velocity", ctypes.c_float), ("maxSpeed", ctypes.c_float),
+                ("maxStep", ctypes.c_float), ("period", ctypes.c_float)]
+
+
+class _Pos(ctypes.Structure):
+    _fields_ = [("planner", _Planner), ("speed", _Speed), ("kPos", ctypes.c_float), ("maxCommand", ctypes.c_float)]
 
 
 def build(force: bool = False) -> str:
@@ -96,11 +110,16 @@ _lib.focRampStart.argtypes = [ctypes.POINTER(_Ramp), _F]
 _lib.focRampStep.argtypes = [ctypes.POINTER(_Ramp), _F, ctypes.POINTER(_F)]
 _lib.focSpeedStart.argtypes = [ctypes.POINTER(_Speed), _F]
 _lib.focSpeedStep.argtypes = [ctypes.POINTER(_Speed), _F, _F, ctypes.POINTER(_F)]
+_lib.focPlannerStart.argtypes = [ctypes.POINTER(_Planner), _F, _F]
+_lib.focPlannerStep.argtypes = [ctypes.POINTER(_Planner), _F]
+_lib.focPosStart.argtypes = [ctypes.POINTER(_Pos), _F, _F]
+_lib.focPosStep.argtypes = [ctypes.POINTER(_Pos), _F, _F, _F, ctypes.POINTER(_F)]
 for _fn in (_lib.focMathClarke, _lib.focMathClarke3, _lib.focMathInvClarke, _lib.focMathPark,
             _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep,
             _lib.focPiDqReset, _lib.focPiDqStep, _lib.focPiDqFeedForward,
             _lib.focMathLeadAngle, _lib.focRampStart, _lib.focRampStep, _lib.focSpeedStart,
-            _lib.focSpeedStep):
+            _lib.focSpeedStep, _lib.focPlannerStart, _lib.focPlannerStep, _lib.focPosStart,
+            _lib.focPosStep):
     _fn.restype = ctypes.c_int8
 
 
@@ -336,3 +355,66 @@ def speed_null_returns() -> Tuple[int, ...]:
             _lib.focSpeedStart(None, 0.0),
             _lib.focSpeedStep(None, 0.0, 0.0, ctypes.byref(out)),
             _lib.focSpeedStep(ctypes.byref(_Speed()), 0.0, 0.0, None))
+
+
+class Planner:
+    """focpos.c 的梯形规划，单位 rad 和 rad/s。*_raw 返回状态码。"""
+
+    def __init__(self, max_speed: float, max_step: float, period: float = 1e-3) -> None:
+        self.planner = _Planner(0.0, 0.0, max_speed, max_step, period)
+
+    @property
+    def state(self) -> Tuple[float, float]:
+        """(规划的角度, 规划的转速)。"""
+        return self.planner.position, self.planner.velocity
+
+    @state.setter
+    def state(self, value: Tuple[float, float]) -> None:
+        self.planner.position, self.planner.velocity = value
+
+    def start_raw(self, position: float, velocity: float) -> int:
+        return _lib.focPlannerStart(ctypes.byref(self.planner), position, velocity)
+
+    def step_raw(self, target: float) -> int:
+        return _lib.focPlannerStep(ctypes.byref(self.planner), target)
+
+
+class PosLoop:
+    """focpos.c 的位置环，里面带速度环，单位 rad、rad/s 和 A。"""
+
+    def __init__(self, k_pos: float, planner: Planner, speed: SpeedLoop, max_command: float) -> None:
+        self.pos = _Pos(planner.planner, speed.speed, k_pos, max_command)    # 按值复制
+
+    @property
+    def state(self) -> Tuple[float, float, float, float]:
+        """(规划的角度, 规划的转速, 速度环斜坡的命令, 积分器)。"""
+        p, s = self.pos.planner, self.pos.speed
+        return p.position, p.velocity, s.ramp.value, s.pi.integral
+
+    @state.setter
+    def state(self, value: Tuple[float, float, float, float]) -> None:
+        p, s = self.pos.planner, self.pos.speed
+        p.position, p.velocity, s.ramp.value, s.pi.integral = value
+
+    def start_raw(self, meas_pos: float, meas_speed: float) -> int:
+        return _lib.focPosStart(ctypes.byref(self.pos), meas_pos, meas_speed)
+
+    def step_raw(self, target: float, meas_pos: float, meas_speed: float) -> Tuple[int, float]:
+        """返回 (状态码, iq)。失败时 iq 应保持 nan 不变。"""
+        out = _F(float("nan"))
+        ret = _lib.focPosStep(ctypes.byref(self.pos), target, meas_pos, meas_speed, ctypes.byref(out))
+        return ret, out.value
+
+    def step_without_out(self, target: float, meas_pos: float, meas_speed: float) -> int:
+        """iqRef 为空时的返回值。"""
+        return _lib.focPosStep(ctypes.byref(self.pos), target, meas_pos, meas_speed, None)
+
+
+def pos_null_returns() -> Tuple[int, ...]:
+    """指针依次为空：focPlannerStart、focPlannerStep、focPosStart、focPosStep（2 个）。"""
+    out = _F(0.0)
+    return (_lib.focPlannerStart(None, 0.0, 0.0),
+            _lib.focPlannerStep(None, 0.0),
+            _lib.focPosStart(None, 0.0, 0.0),
+            _lib.focPosStep(None, 0.0, 0.0, 0.0, ctypes.byref(out)),
+            _lib.focPosStep(ctypes.byref(_Pos()), 0.0, 0.0, 0.0, None))
