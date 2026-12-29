@@ -1,17 +1,19 @@
-"""SIL：用 ctypes 调用 MotorSlim App 里的 focmath.c 和 focpi.c，接口与 Python 版一致。
+"""SIL：用 ctypes 调用 MotorSlim App 里的 focmath.c、focpi.c 和 focspeed.c，接口与 Python 版一致。
 
-两个源文件原样用 PC 上的 gcc 编成 sim/libfoc.so（不复制、不修改）；源文件比 .so
+三个源文件原样用 PC 上的 gcc 编成 sim/libfoc.so（不复制、不修改）；源文件比 .so
 新时自动重新编译。也可以手动编译：
 
     gcc -O2 -shared -fPIC -Wall -Wextra -Wdouble-promotion \\
         -I ../MotorSlim/App/User/app/motorlib \\
         ../MotorSlim/App/User/app/motorlib/focmath.c \\
-        ../MotorSlim/App/User/app/motorlib/focpi.c -o sim/libfoc.so -lm
+        ../MotorSlim/App/User/app/motorlib/focpi.c \\
+        ../MotorSlim/App/User/app/motorlib/focspeed.c -o sim/libfoc.so -lm
 """
 
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import subprocess
 from typing import Tuple
@@ -20,14 +22,17 @@ _SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 FOC_SRC_DIR = os.path.normpath(
     os.path.join(_SIM_DIR, "..", "..", "MotorSlim", "App", "User", "app", "motorlib")
 )
-FOC_SRCS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.c", "focpi.c")]
-FOC_HDRS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.h", "focpi.h")]
+FOC_SRCS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.c", "focpi.c", "focspeed.c")]
+FOC_HDRS = [os.path.join(FOC_SRC_DIR, name) for name in ("focmath.h", "focpi.h", "focspeed.h")]
 LIB_PATH = os.path.join(_SIM_DIR, "libfoc.so")
 
 FOCMATH_OK = 1
 FOCPI_OK = 1
 FOCPI_ERR_NULL = -1
 FOCPI_ERR_PARAM = -2
+FOCSPEED_OK = 1
+FOCSPEED_ERR_NULL = -1
+FOCSPEED_ERR_PARAM = -2
 
 
 class _AlphaBeta(ctypes.Structure):
@@ -50,8 +55,16 @@ class _PiDq(ctypes.Structure):
     _fields_ = [("d", _Pi), ("q", _Pi)]
 
 
+class _Ramp(ctypes.Structure):
+    _fields_ = [("value", ctypes.c_float), ("maxStep", ctypes.c_float)]
+
+
+class _Speed(ctypes.Structure):
+    _fields_ = [("ramp", _Ramp), ("pi", _Pi), ("accelGain", ctypes.c_float), ("iqMax", ctypes.c_float)]
+
+
 def build(force: bool = False) -> str:
-    """把 focmath.c 和 focpi.c 编成 libfoc.so，已是最新时跳过。返回 .so 路径。"""
+    """把 FOC_SRCS 编成 libfoc.so，已是最新时跳过。返回 .so 路径。"""
     src_mtime = max(os.path.getmtime(path) for path in FOC_SRCS + FOC_HDRS)
     if not force and os.path.exists(LIB_PATH) and os.path.getmtime(LIB_PATH) >= src_mtime:
         return LIB_PATH
@@ -79,10 +92,15 @@ _lib.focPiDqReset.argtypes = [ctypes.POINTER(_PiDq)]
 _lib.focPiDqStep.argtypes = [ctypes.POINTER(_PiDq), _DQ_P, _DQ_P, _DQ_P, _F, _DQ_P]
 _lib.focPiDqFeedForward.argtypes = [_F, _DQ_P, _F, _F, _DQ_P]
 _lib.focMathLeadAngle.argtypes = [_F, _F, _F, ctypes.POINTER(_F)]
+_lib.focRampStart.argtypes = [ctypes.POINTER(_Ramp), _F]
+_lib.focRampStep.argtypes = [ctypes.POINTER(_Ramp), _F, ctypes.POINTER(_F)]
+_lib.focSpeedStart.argtypes = [ctypes.POINTER(_Speed), _F]
+_lib.focSpeedStep.argtypes = [ctypes.POINTER(_Speed), _F, _F, ctypes.POINTER(_F)]
 for _fn in (_lib.focMathClarke, _lib.focMathClarke3, _lib.focMathInvClarke, _lib.focMathPark,
             _lib.focMathInvPark, _lib.focMathSvpwm, _lib.focPiReset, _lib.focPiStep,
             _lib.focPiDqReset, _lib.focPiDqStep, _lib.focPiDqFeedForward,
-            _lib.focMathLeadAngle):
+            _lib.focMathLeadAngle, _lib.focRampStart, _lib.focRampStep, _lib.focSpeedStart,
+            _lib.focSpeedStep):
     _fn.restype = ctypes.c_int8
 
 
@@ -231,3 +249,90 @@ def lead_angle_raw(theta: float, omega_e: float, lead_time: float) -> Tuple[int,
 def lead_angle_null_return() -> int:
     """out 为空时的返回值。"""
     return _lib.focMathLeadAngle(1.0, 1.0, 1.0, None)
+
+
+class Ramp:
+    """focspeed.c 的斜坡，单位 rad/s。*_raw 返回状态码；失败时输出应保持 nan 不变。"""
+
+    def __init__(self, max_step: float, value: float = 0.0) -> None:
+        self.ramp = _Ramp(value, max_step)
+
+    @property
+    def value(self) -> float:
+        return self.ramp.value
+
+    def start_raw(self, value: float) -> int:
+        return _lib.focRampStart(ctypes.byref(self.ramp), value)
+
+    def step_raw(self, target: float) -> Tuple[int, float]:
+        out = _F(float("nan"))
+        ret = _lib.focRampStep(ctypes.byref(self.ramp), target, ctypes.byref(out))
+        return ret, out.value
+
+
+class SpeedLoop:
+    """focspeed.c 的速度环，单位 rad/s 和 A。"""
+
+    def __init__(self, kp: float, ki_ts: float, iq_max: float, max_step: float,
+                 accel_gain: float = 0.0) -> None:
+        self.speed = _Speed(_Ramp(0.0, max_step), _Pi(kp, ki_ts, 0.0), accel_gain, iq_max)
+
+    @property
+    def state(self) -> Tuple[float, float]:
+        """(斜坡的命令, 积分器)。"""
+        return self.speed.ramp.value, self.speed.pi.integral
+
+    @state.setter
+    def state(self, value: Tuple[float, float]) -> None:
+        self.speed.ramp.value, self.speed.pi.integral = value
+
+    def start_raw(self, meas: float) -> int:
+        return _lib.focSpeedStart(ctypes.byref(self.speed), meas)
+
+    def step_raw(self, target: float, meas: float) -> Tuple[int, float]:
+        out = _F(float("nan"))
+        ret = _lib.focSpeedStep(ctypes.byref(self.speed), target, meas, ctypes.byref(out))
+        return ret, out.value
+
+    def step_without_out(self, target: float, meas: float) -> int:
+        """iqRef 为空时的返回值。"""
+        return _lib.focSpeedStep(ctypes.byref(self.speed), target, meas, None)
+
+
+class SpeedController:
+    """C 版速度环，接口与 speed_loop.SpeedController 一致（rpm），可以直接放进 speed_sim.simulate()。"""
+
+    TS = 1e-3
+    RAD_S = math.tau / 60.0             # 1 rpm 是多少 rad/s
+
+    def __init__(self, kp: float, ki: float, iq_max: float, accel_rpm_s: float,
+                 anti_windup: bool = True, accel_ff: float = 0.0) -> None:
+        if not anti_windup:
+            raise ValueError("C 版的抗饱和不能关")
+        self.loop = SpeedLoop(kp, ki * self.TS, iq_max, accel_rpm_s * self.RAD_S * self.TS,
+                              accel_ff / self.TS)
+        self.pi = self.loop.speed.pi    # simulate() 会写 pi.integral
+        self.ramp = self                # simulate() 会读 ramp.value
+
+    @property
+    def value(self) -> float:
+        return self.loop.speed.ramp.value / self.RAD_S
+
+    def start(self, measured_rpm: float) -> None:
+        _check(self.loop.start_raw(measured_rpm * self.RAD_S), "focSpeedStart")
+
+    def step(self, target_rpm: float, measured_rpm: float) -> float:
+        ret, out = self.loop.step_raw(target_rpm * self.RAD_S, measured_rpm * self.RAD_S)
+        _check(ret, "focSpeedStep")
+        return out
+
+
+def speed_null_returns() -> Tuple[int, ...]:
+    """指针依次为空：focRampStart、focRampStep（2 个）、focSpeedStart、focSpeedStep（2 个）。"""
+    out = _F(0.0)
+    return (_lib.focRampStart(None, 0.0),
+            _lib.focRampStep(None, 0.0, ctypes.byref(out)),
+            _lib.focRampStep(ctypes.byref(_Ramp(0.0, 1.0)), 0.0, None),
+            _lib.focSpeedStart(None, 0.0),
+            _lib.focSpeedStep(None, 0.0, 0.0, ctypes.byref(out)),
+            _lib.focSpeedStep(ctypes.byref(_Speed()), 0.0, 0.0, None))

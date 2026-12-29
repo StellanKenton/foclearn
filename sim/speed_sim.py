@@ -86,13 +86,14 @@ def read_angle(theta: float, rng: np.random.Generator) -> int:
 
 def simulate(target: Callable[[float], float], duration: float, fc: int, accel: float = math.inf,
              window: int = 4, j_scale: float = 1.0, rpm0: float = 0.0, anti_windup: bool = True,
-             leftover: float = 0.0, accel_ff: float = 0.0, seed: int = 0) -> Trace:
-    """leftover: 启动前积分器里已有的值 (A)，模仿上一次运行留下的。"""
+             leftover: float = 0.0, accel_ff: float = 0.0, seed: int = 0,
+             controller=SpeedController) -> Trace:
+    """leftover: 启动前积分器里已有的值 (A)，模仿上一次运行留下的。controller: 换成 cfoc.SpeedController 就是 C 版。"""
     rng = np.random.default_rng(seed)
     motor = Pmsm(Pn=POLE_PAIRS, Rs=RS, Ld=LS, Lq=LS, psi_f=PSI, J=J * j_scale)
     motor.reset(omega_m=rpm0 / RPM)
     kp, ki = GAINS[fc]
-    loop = SpeedController(kp, ki, IQ_MAX, accel, anti_windup, accel_ff)
+    loop = controller(kp, ki, IQ_MAX, accel, anti_windup, accel_ff)
     wc = 2.0 * math.pi * FC_I
     pi_d, pi_q = (CurrentPi(LS * wc, RS * wc * TS_I) for _ in range(2))
     meter = MMethod(window)
